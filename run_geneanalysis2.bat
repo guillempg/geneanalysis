@@ -2,7 +2,7 @@
 setlocal EnableDelayedExpansion
 
 :: ----------------- DEFAULT CONFIGURATION -----------------
-set IMAGE_NAME=guillemp/geneanalysis:latest
+set IMAGE_NAME=guillemp/geneanalysis-cosmos:latest
 set DEFAULT_DATA_FOLDER=C:\Users\Guillem\GeneAnalysis\data
 set CONTAINER_DATA_FOLDER=/app/data
 set PORT=8501
