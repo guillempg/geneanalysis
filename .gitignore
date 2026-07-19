@@ -1,0 +1,13 @@
+# IDE / editor / tooling directories
+.idea/
+.continue/
+.vscode/
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# OS
+Thumbs.db
+.DS_Store
