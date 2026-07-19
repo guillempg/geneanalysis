@@ -1,336 +1,148 @@
 #!/usr/bin/env Rscript
-# ==========================================================
-# cosmos_runner.R
-# Runs a COSMOS analysis with MOFA2 and footprint analysis
+# ============================================================================
+# cosmos_runner.R — COSMOS-R pipeline entry point & orchestrator
+# ----------------------------------------------------------------------------
+# Scaffold implementing the COSMOS-R workflow diagram. Each box in the diagram
+# is one file under scripts/cosmos/ (stage01..stage08); this file parses the
+# CLI, sources the stages, and wires the two decision gates:
 #
-# Usage:
+#   OMICs ──> [gate 1: sample size?] ──> MOFA (>=15)   ─┐
+#                                    └─> (direct, <15) ─┤
+#                                                       v
+#                                            Footprint ─> Dataset plots
+#                                                       v
+#                                             Pre-processing / Pruning
+#                                                       v
+#                              [gate 2: used MOFA?] ─> MOON (yes)
+#                                                   └─> CARNIVAL (no)
+#                                                       v
+#                                              Network plots + CSV outputs
+#
+# ---------------------------------------------------------------------------
+# Usage (backward compatible with scripts/subapps/app_cosmos.py):
 #   Rscript cosmos_runner.R \
-#       --rna       <path_to_RNA_CSV> \
-#       --metab     <path_to_metabolite_CSV> \
-#       --outdir    <output_directory> \
-#       [--direction <signaling_to_metabolism | metabolism_to_signaling>] \
-#       [--max_nodes <integer, default 50>] \
-#       [--solver    <lpSolve, default lpSolve>]
+#       --rna   <RNA_CSV>            (required)
+#       --metab <METABOLITE_CSV>     (required)
+#       [--prot    <PROTEOMICS_CSV>]        (future / MOON+CARNIVAL)
+#       [--phospho <PHOSPHOPROTEOMICS_CSV>] (future / kinase footprint)
+#       [--outdir    <dir>            default data/cosmos_output]
+#       [--direction <signaling_to_metabolism | metabolism_to_signaling>]
+#       [--max_nodes <int>           default 50]
+#       [--solver    <lpSolve|cbc>   default lpSolve]
+#       [--sep       <, | ; | \t>    default ,]
+#       [--mode      <matrix|logfc>  default logfc]
+#       [--n_samples <int>           sample count for gate 1 (matrix mode)]
+#       [--use_mofa  <auto|yes|no>   override for gate 1, default auto]
+#       [--n_factors <int>           MOFA factors, default 10]
+#       [--pkn       <meta_network.RData>]
+#       [--ligand_receptor]          enable LIANA ligand-receptor footprint
 #
-# Input file formats:
-#   RNA CSV:        Two columns – "gene" and "t_value" (or any numeric score)
-#   Metabolite CSV: Two columns – "metabolite" and "score"
-#
-# Outputs are written as CSV files into --outdir.
-# ============================================================
+# STATUS: scaffold. Stage bodies are stubs (see [STUB] log lines); the control
+# flow and IO contract are complete so stages can be filled in incrementally.
+# ============================================================================
 
-suppressPackageStartupMessages({
-    library(cosmosR)
-    library(dorothea)
-    library(progeny)
-    library(MOFA2)
-    library(decoupleR)
-    library(dorothea_hs)  # Assuming DoRothEA human database
-    library(OmnipathR)
-    library(LIANA)
-    library(ComplexHeatmap)
-    library(ggplot2)
+# ---- Source the stage modules relative to this script ---------------------
+.here <- local({
+    all_args <- commandArgs(trailingOnly = FALSE)
+    file_arg <- grep("^--file=", all_args, value = TRUE)
+    if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg))) else getwd()
 })
-
-# ---- Parse command-line arguments --------------------------
-args <- commandArgs(trailingOnly = TRUE)
-
-get_arg <- function(flag, default = NULL) {
-    idx <- which(args == flag)
-    if (length(idx) == 0) return(default)
-    return(args[idx + 1])
+source(file.path(.here, "cosmos", "utils.R"))
+for (stage in sprintf("stage%02d", 1:8)) {
+    f <- list.files(file.path(.here, "cosmos"), pattern = sprintf("^%s_.*\\.R$", stage), full.names = TRUE)
+    if (length(f)) source(f[1])
 }
 
-rna_path   <- get_arg("--rna")
-metab_path <- get_arg("--metab")
-outdir     <- get_arg("--outdir", "data/cosmos_output")
-direction  <- get_arg("--direction", "signaling_to_metabolism")
-max_nodes  <- as.integer(get_arg("--max_nodes", "50"))
-solver     <- get_arg("--solver", "lpSolve")
-csv_sep    <- get_arg("--sep", ","")
-
-# ---- Validate inputs --------------------------------------
-if (is.null(rna_path) || is.null(metab_path)) {
-    stop("Both --rna and --metab arguments are required.")
-}
-if (!file.exists(rna_path))   stop(paste("RNA file not found:", rna_path))
-if (!file.exists(metab_path)) stop(paste("Metabolite file not found:", metab_path))
-
-dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
-
-cat("=== COSMOS Runner with Footprint Analysis ===\n")
-cat("RNA file       :", rna_path, "\n")
-cat("Metabolite file:", metab_path, "\n")
-cat("Direction      :", direction, "\n")
-cat("Output dir     :", outdir, "\n")
-cat("Max nodes      :", max_nodes, "\n")
-cat("Solver         :", solver, "\n")
-cat("CSV separator  :", csv_sep, "\n")
-cat("=====================\n\n")
-
-# ---- Load data --------------------------------------------
-cat("Loading RNA data...\n")
-rna_df <- read.csv(rna_path, stringsAsFactors = FALSE, sep = csv_sep)
-# Expect columns: gene, t_value
-sig_input <- setNames(rna_df[[2]], rna_df[[1]])
-
-cat("Loading metabolite data...\n")
-metab_df <- read.csv(metab_path, stringsAsFactors = FALSE, sep = csv_sep)
-# Expect columns: metabolite, score
-metab_input <- setNames(metab_df[[2]], metab_df[[1]])
-
-# ---- Estimate TF and pathway activities --------------------
-cat("Estimating TF activities (dorothea)...\n")
-tf_activities <- cosmosR::estimate_TF_activities(
-    sig_input
-)
-
-cat("Estimating pathway activities (progeny)...\n")
-pathway_activities <- cosmosR::estimate_pathway_activities(
-    sig_input
-)
-
-# ---- Run COSMOS -------------------------------------------
-cat("Running COSMOS (", direction, ")...\n")
-
-tryCatch({
-    if (direction == "signaling_to_metabolism") {
-        cosmos_result <- cosmosR::run_COSMOS_signaling_to_metabolism(
-            data = list(
-                signaling      = sig_input,
-                metabolomic    = metab_input,
-                tf_activities  = tf_activities,
-                pathway_scores = pathway_activities
-            ),
-            max_nodes = max_nodes,
-            solver    = solver
-        )
-    } else {
-        cosmos_result <- cosmosR::run_COSMOS_metabolism_to_signaling(
-            data = list(
-                signaling      = sig_input,
-                metabolomic    = metab_input,
-                tf_activities  = tf_activities,
-                pathway_scores = pathway_activities
-            ),
-            max_nodes = max_nodes,
-            solver    = solver
-        )
-    }
-
-    # ---- Write outputs ----------------------------------------
-    cat("Writing results...\n")
-
-    # Network edges
-    if (!is.null(cosmos_result$network)) {
-        edges_file <- file.path(outdir, "cosmos_network_edges.csv")
-        write.csv(cosmos_result$network, edges_file, row.names = FALSE)
-        cat("  -> ", edges_file, "\n")
-    }
-
-    # Node activities
-    if (!is.null(cosmos_result$node_activities)) {
-        nodes_file <- file.path(outdir, "cosmos_node_activities.csv")
-        write.csv(cosmos_result$node_activities, nodes_file, row.names = FALSE)
-        cat("  -> ", nodes_file, "\n")
-    }
-
-    # Full result as RDS (for advanced R users)
-    rds_file <- file.path(outdir, "cosmos_result.rds")
-    saveRDS(cosmos_result, rds_file)
-    cat("  -> ", rds_file, "\n")
-
-    # ---- Multi-omics Factor Analysis (MOFA2) ---------------
-    if (nrow(rna_df) >= 15) {
-        cat("\n=== Multi-omics Factor Analysis with MOFA2 ===\n")
-        
-        # Prepare MOFA2 input
-        # Get unique genes from both datasets
-        rna_genes <- colnames(rna_df)[-1]  # Exclude 'gene' column
-        metab_metabolites <- colnames(metab_df)[-1]  # Exclude 'metabolite' column
-        
-        # Combine genes and metabolites for MOFA
-        common_features <- intersect(rna_genes, metab_metabolites)
-        if (length(common_features) < 3) {
-            cat("Warning: Insufficient common features for MOFA2. Proceeding with footprint analysis only.\n")
-        } else {
-            # Create MOFA input matrix
-            mofa_data <- list(
-                rna = setNames(rna_df[[2]], rna_genes),
-                metabolite = setNames(metab_df[[2]], metab_metabolites)
-            )
-            
-            # Create MOFA model
-            tryCatch({
-                # Save data for MOFA2
-                temp_dir <- tempfile()
-                dir.create(temp_dir)
-                
-                # Save as separate files
-                write.csv(rna_df, file.path(temp_dir, "rna_data.csv"), row.names = FALSE)
-                write.csv(metab_df, file.path(temp_dir, "metab_data.csv"), row.names = FALSE)
-                
-                # Create MOFA model
-                cat("Training MOFA2 model...\n")
-                mofa_model <- create_mofa(
-                    targets = list(
-                        "rna" = file.path(temp_dir, "rna_data.csv"),
-                        "metabolite" = file.path(temp_dir, "metab_data.csv")
-                    ),
-                    factors = 3,  # Number of factors to extract
-                    verbose = TRUE
-                )
-                
-                # Extract factors
-                factors <- get_factors(mofa_model)
-                mofa_factors_file <- file.path(outdir, "mofa_factors.csv")
-                write.csv(factors$views$rnas, mofa_factors_file, row.names = FALSE)
-                cat("  -> ", mofa_factors_file, "\n")
-                
-                # Use MOFA factors as input for footprint analysis
-                footprint_input <- factors$views$rnas
-                
-                cat("Running footprint analysis with MOFA factors...\n")
-                
-                # Run footprint analysis
-                tf_activities_mofa <- run_wmean(
-                    mat = footprint_input,
-                    net = dorothea_hs,
-                    .source = "source",
-                    .target = "target",
-                    .mor = "mor",
-                    times = 100,
-                    minsize = 5
-                )
-                
-                # Save TF activities from MOFA
-                mofa_tfs_file <- file.path(outdir, "mofa_tfs_activities.csv")
-                write.csv(tf_activities_mofa, mofa_tfs_file, row.names = FALSE)
-                cat("  -> ", mofa_tfs_file, "\n")
-                
-                # Plot footprint bipartite graph
-                plot_footprint_bipartite(tf_activities_mofa, outdir, "mofa")
-                
-                # Plot heatmap
-                plot_footprint_heatmap(tf_activities_mofa, outdir, "mofa")
-                
-                cat("=== MOFA2 analysis completed successfully ===\n")
-                
-            }, error = function(e) {
-                cat("Warning: MOFA2 failed. Proceeding with footprint analysis only.\n")
-                cat(conditionMessage(e), "\n")
-            })
-        }
-    } else {
-        cat("\n=== Running footprint analysis directly (n < 15 samples) ===\n")
-    }
-    
-    # ---- Run footprint analysis (always) -------------------
-    cat("\n=== Running footprint analysis ===\n")
-    
-    # Select specific TFs for visualization
-    tf_list <- c("MBD2", "KLF5", "THAP1", "SREBF1", "SREBF2", "MAZ", "EGR1", "E2F4", "NR1H3")
-    
-    # Filter TF activities for selected TFs
-    tf_activities_filtered <- tf_activities[tf_activities$tf %in% tf_list, ]
-    
-    # Create regulon matrix for footprint analysis
-    footprint_file <- file.path(outdir, "footprint_activities.csv")
-    write.csv(tf_activities_filtered, footprint_file, row.names = FALSE)
-    cat("  -> ", footprint_file, "\n")
-    
-    # Plot footprint bipartite graph
-    plot_footprint_bipartite(tf_activities_filtered, outdir, "cosmos")
-    
-    # Plot heatmap
-    plot_footprint_heatmap(tf_activities_filtered, outdir, "cosmos")
-    
-    cat("\n=== COSMOS and footprint analysis completed successfully ===\n")
-
-}, error = function(e) {
-    cat("\n=== ERROR during COSMOS or footprint analysis ===\n")
-    cat(conditionMessage(e), "\n")
-    quit(status = 1)
-})
-
-# ---- Helper functions ---------------------------------------
-plot_footprint_bipartite <- function(tf_activities, outdir, prefix) {
-    cat("  Plotting footprint bipartite graph...\n")
-    
-    # Create a simplified bipartite graph
-    tf_list <- tf_activities$tf
-    target_list <- unique(tf_activities$target)
-    
-    # For each TF, find the top targets
-    plot_data <- data.frame()
-    
-    for (tf in tf_list) {
-        tf_data <- tf_activities[tf_activities$tf == tf, ]
-        top_targets <- head(tf_data[order(abs(tf_data$Zscore), decreasing = TRUE), ], 3)
-        
-        for (i in 1:nrow(top_targets)) {
-            plot_data <- rbind(plot_data, data.frame(
-                TF = top_targets$target[i],
-                Target = tf,
-                Zscore = top_targets$Zscore[i],
-                Activity = top_activities
-            ))
-        }
-    }
-    
-    # Save plot data
-    plot_data_file <- file.path(outdir, paste0(prefix, "_footprint_graph_data.csv"))
-    write.csv(plot_data, plot_data_file, row.names = FALSE)
-    
-    # Create plot using ggplot2
-    p <- ggplot(plot_data, aes(x = TF, y = Target, fill = Zscore)) +
-        geom_tile() +
-        scale_fill_gradient2(low = "blue", mid = "white", high = "red") +
-        theme_minimal() +
-        labs(title = paste(prefix, "Footprint Activity"),
-             x = "Target Genes",
-             y = "Transcription Factors") +
-        theme(axis.text.x = element_text(angle = 45, hjust = 1))
-    
-    ggsave(file.path(outdir, paste0(prefix, "_footprint_graph.png")), p, width = 12, height = 8)
-    
-    cat("  -> ", file.path(outdir, paste0(prefix, "_footprint_graph.png")), "\n")
-}
-
-plot_footprint_heatmap <- function(tf_activities, outdir, prefix) {
-    cat("  Plotting footprint heatmap...\n")
-    
-    # Select top TFs and targets
-    top_tfs <- head(tf_activities$tf, 10)
-    top_targets <- head(tf_activities$target, 20)
-    
-    # Create matrix for heatmap
-    matrix_data <- matrix(NA, nrow = length(top_tfs), ncol = length(top_targets))
-    rownames(matrix_data) <- top_tfs
-    colnames(matrix_data) <- top_targets
-    
-    for (i in 1:nrow(tf_activities)) {
-        if (tf_activities$tf[i] %in% top_tfs && tf_activities$target[i] %in% top_targets) {
-            matrix_data[tf_activities$tf[i], tf_activities$target[i]] <- tf_activities$Zscore[i]
-        }
-    }
-    
-    # Create heatmap
-    p <- Heatmap(
-        matrix_data,
-        name = "Activity",
-        show_row_names = TRUE,
-        show_column_names = TRUE,
-        row_names_gp = grid::gpar(fontsize = 10),
-        column_names_gp = grid::gpar(fontsize = 8),
-        heatmap_legend_param = list(title = "Activity", 
-                                    labels = c("Low", "High")),
-        border = TRUE
+# ---- Parse CLI into an `opts` list -----------------------------------------
+parse_opts <- function(args) {
+    opts <- list(
+        rna       = cosmos_get_arg(args, "--rna"),
+        metab     = cosmos_get_arg(args, "--metab"),
+        prot      = cosmos_get_arg(args, "--prot"),
+        phospho   = cosmos_get_arg(args, "--phospho"),
+        outdir    = cosmos_get_arg(args, "--outdir", "data/cosmos_output"),
+        direction = cosmos_get_arg(args, "--direction", "signaling_to_metabolism"),
+        max_nodes = as.integer(cosmos_get_arg(args, "--max_nodes", "50")),
+        solver    = cosmos_get_arg(args, "--solver", "lpSolve"),
+        sep       = cosmos_get_arg(args, "--sep", ","),
+        mode      = cosmos_get_arg(args, "--mode", "logfc"),
+        n_samples = as.integer(cosmos_get_arg(args, "--n_samples", "0")),
+        use_mofa  = cosmos_get_arg(args, "--use_mofa", "auto"),
+        n_factors = as.integer(cosmos_get_arg(args, "--n_factors", "10")),
+        pkn       = cosmos_get_arg(args, "--pkn"),
+        ligand_receptor = "--ligand_receptor" %in% args
     )
-    
-    pdf(file.path(outdir, paste0(prefix, "_footprint_heatmap.pdf")))
-    draw(p)
-    dev.off()
-    
-    cat("  -> ", file.path(outdir, paste0(prefix, "_footprint_heatmap.pdf")), "\n")
+    if (is.null(opts$rna) || is.null(opts$metab)) {
+        stop("Both --rna and --metab arguments are required.")
+    }
+    opts
 }
+
+#' First decision gate: do we run MOFA?
+#' auto => sample-driven (matrix mode with n_samples >= threshold); the
+#' --use_mofa flag forces yes/no.
+should_use_mofa <- function(omics, opts) {
+    switch(opts$use_mofa,
+        yes = TRUE,
+        no  = FALSE,
+        # auto:
+        omics$mode == "matrix" && omics$n_samples >= COSMOS_SAMPLE_SIZE_THRESHOLD
+    )
+}
+
+# ---- Orchestrate -----------------------------------------------------------
+run_pipeline <- function(opts) {
+    cat("=== COSMOS-R pipeline (scaffold) ===\n")
+    cat(sprintf("outdir=%s direction=%s solver=%s mode=%s\n",
+                opts$outdir, opts$direction, opts$solver, opts$mode))
+    dir.create(opts$outdir, showWarnings = FALSE, recursive = TRUE)
+
+    # Stage 01 — load omics
+    omics <- cosmos_load_omics(opts)
+
+    # Gate 1 — sample size -> MOFA or direct
+    used_mofa <- should_use_mofa(omics, opts)
+    cosmos_log("\n[gate 1] sample size => %s",
+               if (used_mofa) "MOFA path (>= 15 samples)" else "direct footprint (< 15 samples)")
+
+    mofa <- NULL
+    if (used_mofa) {
+        mofa <- cosmos_run_mofa(omics, opts)             # Stage 02
+        footprint_input <- mofa$W
+    } else {
+        footprint_input <- omics$layers$rna              # logFC/t-stat table
+    }
+
+    footprint <- cosmos_run_footprint(footprint_input, used_mofa, omics, opts)  # Stage 03
+    cosmos_plot_dataset(footprint, opts)                                        # Stage 04
+    meta_network <- cosmos_preprocess_prune(footprint, omics, opts)             # Stage 05
+
+    # Gate 2 — used MOFA? -> MOON or CARNIVAL
+    cosmos_log("\n[gate 2] used MOFA => %s", if (used_mofa) "MOON" else "CARNIVAL")
+    network <- if (used_mofa) {
+        cosmos_run_moon(meta_network, footprint, mofa, opts)          # Stage 06
+    } else {
+        cosmos_run_carnival(meta_network, footprint, omics, opts)     # Stage 07
+    }
+
+    cosmos_plot_network(network, opts)                                # Stage 08
+
+    # ---- App-contract outputs (consumed by app_cosmos.py) ------------------
+    # Written even when empty so the UI sees the expected filenames.
+    cosmos_write_csv(network$edges, opts$outdir, "cosmos_network_edges.csv")
+    cosmos_write_csv(network$nodes, opts$outdir, "cosmos_node_activities.csv")
+    saveRDS(network, file.path(opts$outdir, "cosmos_result.rds"))
+
+    cat("\n=== Pipeline finished (scaffold: stages are stubs) ===\n")
+}
+
+# ---- Main ------------------------------------------------------------------
+opts <- parse_opts(commandArgs(trailingOnly = TRUE))
+tryCatch(
+    run_pipeline(opts),
+    error = function(e) {
+        cat("\n=== ERROR in COSMOS-R pipeline ===\n")
+        cat(conditionMessage(e), "\n")
+        quit(status = 1)
+    }
+)
