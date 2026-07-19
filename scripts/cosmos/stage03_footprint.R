@@ -64,7 +64,9 @@ cosmos_run_footprint <- function(footprint_input, used_mofa, omics, opts) {
         if (is.null(colnames(m))) colnames(m) <- sprintf("factor%d", seq_len(ncol(m)))
         m
     } else {
-        .cosmos_as_matrix(as.data.frame(footprint_input))
+        # logFC table: keep id + one score column, ignore p_value/FDR/... by name
+        d <- cosmos_pick_id_score(as.data.frame(footprint_input))
+        matrix(d$score, ncol = 1, dimnames = list(d$id, "score"))
     }
     net <- .cosmos_dorothea_network()
     cosmos_log("TF footprint: %d features x %d condition(s) over %d regulon edges",

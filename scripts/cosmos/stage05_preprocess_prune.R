@@ -46,11 +46,14 @@ cosmos_preprocess_prune <- function(footprint, omics, opts) {
     metabolic <- NULL
     metab_df <- omics$layers$metab
     if (!is.null(metab_df)) {
-        mv <- setNames(as.numeric(metab_df[[2]]), as.character(metab_df[[1]]))
-        # matrix mode: collapse per-sample columns to a case-vs-ctrl mean diff
-        if (ncol(metab_df) > 2) {
+        if (identical(omics$mode, "matrix") && ncol(metab_df) > 2) {
+            # matrix mode: collapse per-sample columns to a mean per metabolite
             m <- .cosmos_as_matrix(as.data.frame(metab_df))
             mv <- setNames(rowMeans(m), rownames(m))
+        } else {
+            # logFC table: id + one score column, extras ignored by name
+            d <- cosmos_pick_id_score(as.data.frame(metab_df))
+            mv <- setNames(d$score, d$id)
         }
         metabolic <- prepare_metab_inputs(mv, compartment_codes = c("c", "m"))
         metabolic <- metabolic[names(metabolic) %in% net_nodes]
