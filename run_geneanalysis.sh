@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # ----------------- DEFAULT CONFIGURATION -----------------
-IMAGE_NAME="guillemp/geneanalysis-cosmos:latest"
+IMAGE_NAME="guillemp/geneanalysis:latest"
 DEFAULT_DATA_FOLDER="$HOME/GeneAnalysis/data"
 CONTAINER_DATA_FOLDER="/app/data"
 PORT=8501
