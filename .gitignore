@@ -1,0 +1,23 @@
+# IDE / editor / tooling directories
+.idea/
+.continue/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# COSMOS pipeline outputs (generated at runtime, not source)
+data/cosmos_output/
+data/cosmos_test_out/
+data/cosmos_test_mofa/
+data/cosmos_test*/
+
+# OS
+Thumbs.db
+.DS_Store

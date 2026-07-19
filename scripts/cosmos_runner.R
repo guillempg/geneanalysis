@@ -1,143 +1,153 @@
 #!/usr/bin/env Rscript
-# ============================================================
-# cosmos_runner.R
-# Runs a COSMOS analysis from the command line.
+# ============================================================================
+# cosmos_runner.R — COSMOS-R pipeline entry point & orchestrator
+# ----------------------------------------------------------------------------
+# Scaffold implementing the COSMOS-R workflow diagram. Each box in the diagram
+# is one file under scripts/cosmos/ (stage01..stage08); this file parses the
+# CLI, sources the stages, and wires the two decision gates:
 #
-# Usage:
+#   OMICs ──> [gate 1: sample size?] ──> MOFA (>=15)   ─┐
+#                                    └─> (direct, <15) ─┤
+#                                                       v
+#                                            Footprint ─> Dataset plots
+#                                                       v
+#                                             Pre-processing / Pruning
+#                                                       v
+#                              [gate 2: used MOFA?] ─> MOON (yes)
+#                                                   └─> CARNIVAL (no)
+#                                                       v
+#                                              Network plots + CSV outputs
+#
+# ---------------------------------------------------------------------------
+# Usage (backward compatible with scripts/subapps/app_cosmos.py):
 #   Rscript cosmos_runner.R \
-#       --rna       <path_to_RNA_CSV> \
-#       --metab     <path_to_metabolite_CSV> \
-#       --direction <signaling_to_metabolism | metabolism_to_signaling> \
-#       --outdir    <output_directory> \
-#       [--max_nodes <integer, default 50>] \
-#       [--solver    <lpSolve, default lpSolve>]
+#       --rna   <RNA_CSV>            (required)
+#       --metab <METABOLITE_CSV>     (required)
+#       [--prot    <PROTEOMICS_CSV>]        (future / MOON+CARNIVAL)
+#       [--phospho <PHOSPHOPROTEOMICS_CSV>] (future / kinase footprint)
+#       [--outdir    <dir>            default data/cosmos_output]
+#       [--direction <signaling_to_metabolism | metabolism_to_signaling>]
+#       [--max_nodes <int>           default 50]
+#       [--solver    <lpSolve|cbc>   default lpSolve]
+#       [--sep       <, | ; | \t>    default ,]
+#       [--mode      <matrix|logfc>  default logfc]
+#       [--n_samples <int>           sample count for gate 1 (matrix mode)]
+#       [--use_mofa  <auto|yes|no>   override for gate 1, default auto]
+#       [--n_factors <int>           MOFA factors, default 10]
+#       [--pkn       <meta_network.RData>]
+#       [--ligand_receptor]          enable LIANA ligand-receptor footprint
 #
-# Input file formats:
-#   RNA CSV:        Two columns – "gene" and "t_value" (or any numeric score)
-#   Metabolite CSV: Two columns – "metabolite" and "score"
-#
-# Outputs are written as CSV files into --outdir.
-# ============================================================
+# STATUS: stages 01-08 implemented. Kinase/phosphatase and ligand-receptor
+# footprint sub-analyses remain stubs (need OmnipathR KSN / LIANA) and log
+# [STUB] at runtime; everything else runs end to end.
+# ============================================================================
 
-suppressPackageStartupMessages({
-    library(cosmosR)
-    library(dorothea)
-    library(progeny)
+# ---- Source the stage modules relative to this script ---------------------
+.here <- local({
+    all_args <- commandArgs(trailingOnly = FALSE)
+    file_arg <- grep("^--file=", all_args, value = TRUE)
+    if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg))) else getwd()
 })
-
-# ---- Parse command-line arguments --------------------------
-args <- commandArgs(trailingOnly = TRUE)
-
-get_arg <- function(flag, default = NULL) {
-    idx <- which(args == flag)
-    if (length(idx) == 0) return(default)
-    return(args[idx + 1])
+source(file.path(.here, "cosmos", "utils.R"))
+for (stage in sprintf("stage%02d", 1:8)) {
+    f <- list.files(file.path(.here, "cosmos"), pattern = sprintf("^%s_.*\\.R$", stage), full.names = TRUE)
+    if (length(f)) source(f[1])
 }
 
-rna_path   <- get_arg("--rna")
-metab_path <- get_arg("--metab")
-direction  <- get_arg("--direction", "signaling_to_metabolism")
-outdir     <- get_arg("--outdir", "data/cosmos_output")
-max_nodes  <- as.integer(get_arg("--max_nodes", "50"))
-solver     <- get_arg("--solver", "lpSolve")
-csv_sep    <- get_arg("--sep", ",")
-
-# ---- Validate inputs --------------------------------------
-if (is.null(rna_path) || is.null(metab_path)) {
-    stop("Both --rna and --metab arguments are required.")
+# ---- Parse CLI into an `opts` list -----------------------------------------
+parse_opts <- function(args) {
+    opts <- list(
+        rna       = cosmos_get_arg(args, "--rna"),
+        metab     = cosmos_get_arg(args, "--metab"),
+        prot      = cosmos_get_arg(args, "--prot"),
+        phospho   = cosmos_get_arg(args, "--phospho"),
+        outdir    = cosmos_get_arg(args, "--outdir", "data/cosmos_output"),
+        direction = cosmos_get_arg(args, "--direction", "signaling_to_metabolism"),
+        max_nodes = as.integer(cosmos_get_arg(args, "--max_nodes", "50")),
+        solver    = cosmos_get_arg(args, "--solver", "lpSolve"),
+        sep       = cosmos_get_arg(args, "--sep", ","),
+        mode      = cosmos_get_arg(args, "--mode", "logfc"),
+        n_samples = as.integer(cosmos_get_arg(args, "--n_samples", "0")),
+        use_mofa  = cosmos_get_arg(args, "--use_mofa", "auto"),
+        n_factors = as.integer(cosmos_get_arg(args, "--n_factors", "10")),
+        pkn       = cosmos_get_arg(args, "--pkn"),
+        max_depth = as.integer(cosmos_get_arg(args, "--max_depth", "6")),
+        tf_pval   = as.numeric(cosmos_get_arg(args, "--tf_pval", "0.05")),
+        max_signaling = as.integer(cosmos_get_arg(args, "--max_signaling", "0")),
+        prune_unexpressed = !("--no_prune_unexpressed" %in% args),
+        ligand_receptor = "--ligand_receptor" %in% args
+    )
+    if (is.null(opts$rna) || is.null(opts$metab)) {
+        stop("Both --rna and --metab arguments are required.")
+    }
+    opts
 }
-if (!file.exists(rna_path))   stop(paste("RNA file not found:", rna_path))
-if (!file.exists(metab_path)) stop(paste("Metabolite file not found:", metab_path))
 
-dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
+#' First decision gate: do we run MOFA?
+#' auto => sample-driven (matrix mode with n_samples >= threshold); the
+#' --use_mofa flag forces yes/no.
+should_use_mofa <- function(omics, opts) {
+    switch(opts$use_mofa,
+        yes = TRUE,
+        no  = FALSE,
+        # auto:
+        omics$mode == "matrix" && omics$n_samples >= COSMOS_SAMPLE_SIZE_THRESHOLD
+    )
+}
 
-cat("=== COSMOS Runner ===\n")
-cat("RNA file       :", rna_path, "\n")
-cat("Metabolite file:", metab_path, "\n")
-cat("Direction      :", direction, "\n")
-cat("Output dir     :", outdir, "\n")
-cat("Max nodes      :", max_nodes, "\n")
-cat("Solver         :", solver, "\n")
-cat("CSV separator  :", csv_sep, "\n")
-cat("=====================\n\n")
+# ---- Orchestrate -----------------------------------------------------------
+run_pipeline <- function(opts) {
+    cat("=== COSMOS-R pipeline ===\n")
+    cat(sprintf("outdir=%s direction=%s solver=%s mode=%s\n",
+                opts$outdir, opts$direction, opts$solver, opts$mode))
+    dir.create(opts$outdir, showWarnings = FALSE, recursive = TRUE)
 
-# ---- Load data --------------------------------------------
-cat("Loading RNA data...\n")
-rna_df <- read.csv(rna_path, stringsAsFactors = FALSE, sep = csv_sep)
-# Expect columns: gene, t_value
-sig_input <- setNames(rna_df[[2]], rna_df[[1]])
+    # Stage 01 — load omics
+    omics <- cosmos_load_omics(opts)
 
-cat("Loading metabolite data...\n")
-metab_df <- read.csv(metab_path, stringsAsFactors = FALSE, sep = csv_sep)
-# Expect columns: metabolite, score
-metab_input <- setNames(metab_df[[2]], metab_df[[1]])
+    # Gate 1 — sample size -> MOFA or direct
+    used_mofa <- should_use_mofa(omics, opts)
+    cosmos_log("\n[gate 1] sample size => %s",
+               if (used_mofa) "MOFA path (>= 15 samples)" else "direct footprint (< 15 samples)")
 
-# ---- Estimate TF and pathway activities --------------------
-cat("Estimating TF activities (dorothea)...\n")
-tf_activities <- cosmosR::estimate_TF_activities(
-    sig_input
-)
-
-cat("Estimating pathway activities (progeny)...\n")
-pathway_activities <- cosmosR::estimate_pathway_activities(
-    sig_input
-)
-
-# ---- Run COSMOS -------------------------------------------
-cat("Running COSMOS (", direction, ")...\n")
-
-tryCatch({
-    if (direction == "signaling_to_metabolism") {
-        cosmos_result <- cosmosR::run_COSMOS_signaling_to_metabolism(
-            data = list(
-                signaling      = sig_input,
-                metabolomic    = metab_input,
-                tf_activities  = tf_activities,
-                pathway_scores = pathway_activities
-            ),
-            max_nodes = max_nodes,
-            solver    = solver
-        )
+    mofa <- NULL
+    if (used_mofa) {
+        mofa <- cosmos_run_mofa(omics, opts)             # Stage 02
+        footprint_input <- mofa$W
     } else {
-        cosmos_result <- cosmosR::run_COSMOS_metabolism_to_signaling(
-            data = list(
-                signaling      = sig_input,
-                metabolomic    = metab_input,
-                tf_activities  = tf_activities,
-                pathway_scores = pathway_activities
-            ),
-            max_nodes = max_nodes,
-            solver    = solver
-        )
+        footprint_input <- omics$layers$rna              # logFC/t-stat table
     }
 
-    # ---- Write outputs ----------------------------------------
-    cat("Writing results...\n")
+    footprint <- cosmos_run_footprint(footprint_input, used_mofa, omics, opts)  # Stage 03
+    cosmos_plot_dataset(footprint, opts)                                        # Stage 04
+    meta_network <- cosmos_preprocess_prune(footprint, omics, opts)             # Stage 05
 
-    # Network edges
-    if (!is.null(cosmos_result$network)) {
-        edges_file <- file.path(outdir, "cosmos_network_edges.csv")
-        write.csv(cosmos_result$network, edges_file, row.names = FALSE)
-        cat("  -> ", edges_file, "\n")
+    # Gate 2 — used MOFA? -> MOON or CARNIVAL
+    cosmos_log("\n[gate 2] used MOFA => %s", if (used_mofa) "MOON" else "CARNIVAL")
+    network <- if (used_mofa) {
+        cosmos_run_moon(meta_network, footprint, mofa, opts)          # Stage 06
+    } else {
+        cosmos_run_carnival(meta_network, footprint, omics, opts)     # Stage 07
     }
 
-    # Node activities
-    if (!is.null(cosmos_result$node_activities)) {
-        nodes_file <- file.path(outdir, "cosmos_node_activities.csv")
-        write.csv(cosmos_result$node_activities, nodes_file, row.names = FALSE)
-        cat("  -> ", nodes_file, "\n")
+    cosmos_plot_network(network, opts)                                # Stage 08
+
+    # ---- App-contract outputs (consumed by app_cosmos.py) ------------------
+    # Written even when empty so the UI sees the expected filenames.
+    cosmos_write_csv(network$edges, opts$outdir, "cosmos_network_edges.csv")
+    cosmos_write_csv(network$nodes, opts$outdir, "cosmos_node_activities.csv")
+    saveRDS(network, file.path(opts$outdir, "cosmos_result.rds"))
+
+    cat("\n=== COSMOS-R pipeline finished ===\n")
+}
+
+# ---- Main ------------------------------------------------------------------
+opts <- parse_opts(commandArgs(trailingOnly = TRUE))
+tryCatch(
+    run_pipeline(opts),
+    error = function(e) {
+        cat("\n=== ERROR in COSMOS-R pipeline ===\n")
+        cat(conditionMessage(e), "\n")
+        quit(status = 1)
     }
-
-    # Full result as RDS (for advanced R users)
-    rds_file <- file.path(outdir, "cosmos_result.rds")
-    saveRDS(cosmos_result, rds_file)
-    cat("  -> ", rds_file, "\n")
-
-    cat("\n=== COSMOS analysis completed successfully ===\n")
-
-}, error = function(e) {
-    cat("\n=== ERROR during COSMOS analysis ===\n")
-    cat(conditionMessage(e), "\n")
-    quit(status = 1)
-})
-
+)

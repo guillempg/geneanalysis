@@ -48,10 +48,24 @@ la comanda `wsl --update` tal i com t'indica Docker Desktop.
 ## Com crear una imatge de Docker (només per a desenvolupadors)
 
 1. Al repository hi ha un Dockerfile que per a generar la imatge de Docker a partir d'aquest repository, només cal executar:
-  `docker build -t guillemp/geneanalysis-cosmos:latest .`
+  `docker build -t guillemp/geneanalysis:latest .`
 2. Un cop generada la imatge a la màquina local, cal etiquetar-la:
-  `docker tag guillemp/geneanalysis-cosmos:latest guillemp/geneanalysis-cosmos:latest`
+  `docker tag guillemp/geneanalysis:latest guillemp/geneanalysis:latest`
 3. I un cop etiquetada, pujar-la al un repositori públic de DockerHub:
+  `docker push guillemp/geneanalysis:latest`
+   
+
+## Desenvolupament de COSMOS-R (en construcció)
+
+> ⚠️ **En construcció**: la integració de COSMOS-R encara està en desenvolupament. Fins que no s'estabilitzi, s'utilitza una imatge de Docker separada perquè no interfereixi amb la imatge estable `guillemp/geneanalysis`.
+
+Els desenvolupadors que treballin en el workflow de COSMOS-R han de fer servir la imatge **`guillemp/geneanalysis-cosmos`** en comptes de `guillemp/geneanalysis`:
+
+1. Generar la imatge de COSMOS a partir del repository:
+  `docker build -t guillemp/geneanalysis-cosmos:latest .`
+2. Etiquetar la imatge a la màquina local:
+  `docker tag guillemp/geneanalysis-cosmos:latest guillemp/geneanalysis-cosmos:latest`
+3. Pujar-la al repositori públic de DockerHub:
   `docker push guillemp/geneanalysis-cosmos:latest`
    
 
