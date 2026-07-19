@@ -8,6 +8,10 @@
 .RData
 .Rproj.user/
 
+# COSMOS pipeline outputs (generated at runtime, not source)
+data/cosmos_output/
+data/cosmos_test_out/
+
 # OS
 Thumbs.db
 .DS_Store
