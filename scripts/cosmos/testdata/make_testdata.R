@@ -27,16 +27,24 @@ set.seed(42)
 outdir <- "scripts/cosmos/testdata"
 dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
 
-# ---- Pull real gene symbols from high-confidence DoRothEA regulons ---------
+# ---- Draw ids that exist in BOTH DoRothEA and the cosmosR meta-network -----
+# Using ids present in cosmosR::meta_network keeps the CARNIVAL/MOON stages
+# connectable (otherwise the ILP/scoring has no nodes to link).
+suppressPackageStartupMessages(library(cosmosR))
 data(list = "dorothea_hs", package = "dorothea")
-hc <- dorothea_hs[dorothea_hs$confidence %in% c("A", "B", "C"), ]
-genes <- unique(hc$target)
-genes <- head(genes[order(genes)], 300)            # 300 stable, real symbols
-tfs   <- unique(hc$tf)
+data("meta_network", package = "cosmosR")
 
-# A handful of plausible HMDB metabolite ids
-metabolites <- sprintf("HMDB%07d", c(122, 64, 148, 190, 243,
-                                     299, 517, 641, 806, 902))
+net_nodes <- unique(c(meta_network$source, meta_network$target))
+
+# genes: DoRothEA high-confidence targets that also appear in the meta-network
+hc <- dorothea_hs[dorothea_hs$confidence %in% c("A", "B", "C"), ]
+genes <- intersect(unique(hc$target), net_nodes)
+genes <- head(genes[order(genes)], 300)            # 300 real, connectable symbols
+
+# metabolites: HMDB ids parsed out of the meta-network's Metab__ nodes
+metab_nodes <- grep("^Metab__HMDB", net_nodes, value = TRUE)
+metabolites <- unique(sub("_[a-z]$", "", sub("^Metab__", "", metab_nodes)))
+metabolites <- head(metabolites[order(metabolites)], 10)
 
 # ---- Scenario A: small / logFC --------------------------------------------
 rna_small <- data.frame(

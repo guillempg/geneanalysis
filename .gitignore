@@ -11,6 +11,8 @@
 # COSMOS pipeline outputs (generated at runtime, not source)
 data/cosmos_output/
 data/cosmos_test_out/
+data/cosmos_test_mofa/
+data/cosmos_test*/
 
 # OS
 Thumbs.db
