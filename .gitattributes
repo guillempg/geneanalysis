@@ -1,0 +1,5 @@
+# Keep shell scripts LF so they run on macOS/Linux even when checked out on Windows.
+*.sh text eol=lf
+
+# Windows batch files need CRLF.
+*.bat text eol=crlf

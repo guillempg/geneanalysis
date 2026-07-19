@@ -38,8 +38,11 @@ Una aplicació web interactiva construïda amb [Streamlit](https://streamlit.io/
 1. Assegura’t de tenir [Docker Desktop](https://www.docker.com/products/docker-desktop/) instal·lat.
 2. A Windows, un cop instalat Docker Desktop, arranca'l i si cal actualitzar WSL, obre una terminal i executa 
 la comanda `wsl --update` tal i com t'indica Docker Desktop.
-3. Executa l'arxiu run_geneanalysis2.bat (Windows). S'ha de canviar la ruta on es troben els arxius d'Excel que vols fer servir,
-la imatge de Docker no les conté.
+3. Executa el llançador segons el teu sistema operatiu:
+   - **Windows**: `run_geneanalysis.bat`
+   - **macOS / Linux**: `run_geneanalysis.sh` (primer fes-lo executable amb `chmod +x run_geneanalysis.sh` i després executa'l amb `./run_geneanalysis.sh`)
+
+   S'ha de canviar la ruta on es troben els arxius d'Excel que vols fer servir, la imatge de Docker no les conté.
 4. Obre un navegador web a la URL "http://localhost:8501"
 
 ## Com crear una imatge de Docker (només per a desenvolupadors)
