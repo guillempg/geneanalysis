@@ -37,8 +37,9 @@
 #       [--pkn       <meta_network.RData>]
 #       [--ligand_receptor]          enable LIANA ligand-receptor footprint
 #
-# STATUS: scaffold. Stage bodies are stubs (see [STUB] log lines); the control
-# flow and IO contract are complete so stages can be filled in incrementally.
+# STATUS: stages 01-08 implemented. Kinase/phosphatase and ligand-receptor
+# footprint sub-analyses remain stubs (need OmnipathR KSN / LIANA) and log
+# [STUB] at runtime; everything else runs end to end.
 # ============================================================================
 
 # ---- Source the stage modules relative to this script ---------------------
@@ -92,7 +93,7 @@ should_use_mofa <- function(omics, opts) {
 
 # ---- Orchestrate -----------------------------------------------------------
 run_pipeline <- function(opts) {
-    cat("=== COSMOS-R pipeline (scaffold) ===\n")
+    cat("=== COSMOS-R pipeline ===\n")
     cat(sprintf("outdir=%s direction=%s solver=%s mode=%s\n",
                 opts$outdir, opts$direction, opts$solver, opts$mode))
     dir.create(opts$outdir, showWarnings = FALSE, recursive = TRUE)
@@ -133,7 +134,7 @@ run_pipeline <- function(opts) {
     cosmos_write_csv(network$nodes, opts$outdir, "cosmos_node_activities.csv")
     saveRDS(network, file.path(opts$outdir, "cosmos_result.rds"))
 
-    cat("\n=== Pipeline finished (scaffold: stages are stubs) ===\n")
+    cat("\n=== COSMOS-R pipeline finished ===\n")
 }
 
 # ---- Main ------------------------------------------------------------------
