@@ -27,20 +27,33 @@ cosmos_preprocess_prune <- function(footprint, omics, opts) {
     cosmos_log_stage("Stage 05 — Pre-processing / Pruning")
     suppressPackageStartupMessages(library(cosmosR))
 
-    # ---- Cleaned prior-knowledge network -----------------------------------
+    # ---- Prior-knowledge network (RAW) -------------------------------------
+    # IMPORTANT: pass the raw meta_network downstream. cosmosR's CARNIVAL
+    # preprocess (stage 07) does its own cleanup and BREAKS on a pre-cleaned
+    # network (empty solution). MOON (stage 06) cleans it itself.
     meta_network <- get(data("meta_network", package = "cosmosR"))
-    meta_network <- meta_network_cleanup(meta_network)
     net_nodes <- unique(c(meta_network$source, meta_network$target))
-    cosmos_log("Meta-network after cleanup: %d edges, %d nodes",
+    cosmos_log("Meta-network (raw): %d edges, %d nodes",
                nrow(meta_network), length(net_nodes))
 
     # ---- signaling_data: TF activities from the footprint (first condition) -
     tf <- footprint$tf
     cond <- tf$condition[1]
     tf1 <- tf[tf$condition == cond, ]
-    signaling <- setNames(tf1$score, tf1$source)
+    # Seed network integration with confidently-active TFs only. Feeding every
+    # scored TF (many near-zero / noise) injects sign-conflicting inputs that
+    # collapse the CARNIVAL ILP; keep significant ones, or the strongest if none.
+    sig <- tf1[!is.na(tf1$p_value) & tf1$p_value < (opts$tf_pval %||% 0.05), ]
+    if (nrow(sig) < 3) sig <- head(tf1[order(tf1$p_value), ], 15)
+    signaling <- setNames(sig$score, sig$source)
     signaling <- signaling[names(signaling) %in% net_nodes]
-    cosmos_log("Signaling input: %d TFs in the meta-network", length(signaling))
+    # Optionally keep only the strongest N regulators (fewer, cleaner ILP seeds).
+    cap <- as.integer(opts$max_signaling %||% 0L)
+    if (cap > 0 && length(signaling) > cap) {
+        signaling <- signaling[order(-abs(signaling))][seq_len(cap)]
+    }
+    cosmos_log("Signaling input: %d significant TFs in the meta-network (of %d scored)",
+               length(signaling), nrow(tf1))
 
     # ---- metabolic_data: HMDB scores -> Metab__HMDB..._<compartment> --------
     metabolic <- NULL
@@ -57,7 +70,8 @@ cosmos_preprocess_prune <- function(footprint, omics, opts) {
         }
         metabolic <- prepare_metab_inputs(mv, compartment_codes = c("c", "m"))
         metabolic <- metabolic[names(metabolic) %in% net_nodes]
-        cosmos_log("Metabolic input: %d metabolite nodes in the meta-network",
+        metabolic <- metabolic[metabolic != 0]   # seed only with measured (nonzero) metabolites
+        cosmos_log("Metabolic input: %d measured metabolite nodes in the meta-network",
                    length(metabolic))
     }
 

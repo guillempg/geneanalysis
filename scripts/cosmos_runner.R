@@ -71,6 +71,10 @@ parse_opts <- function(args) {
         use_mofa  = cosmos_get_arg(args, "--use_mofa", "auto"),
         n_factors = as.integer(cosmos_get_arg(args, "--n_factors", "10")),
         pkn       = cosmos_get_arg(args, "--pkn"),
+        max_depth = as.integer(cosmos_get_arg(args, "--max_depth", "6")),
+        tf_pval   = as.numeric(cosmos_get_arg(args, "--tf_pval", "0.05")),
+        max_signaling = as.integer(cosmos_get_arg(args, "--max_signaling", "0")),
+        prune_unexpressed = !("--no_prune_unexpressed" %in% args),
         ligand_receptor = "--ligand_receptor" %in% args
     )
     if (is.null(opts$rna) || is.null(opts$metab)) {

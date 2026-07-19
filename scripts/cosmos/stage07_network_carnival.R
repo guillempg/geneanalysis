@@ -50,30 +50,25 @@ cosmos_run_carnival <- function(prep, footprint, omics, opts) {
     run_dir <- if (identical(opts$direction, "metabolism_to_signaling"))
         "metabolism_to_signaling" else "signaling_to_metabolism"
 
-    cosmos_log("Preprocessing COSMOS (%s, max depth %d)...", run_dir, max_depth)
-    cosmos_data <- if (run_dir == "signaling_to_metabolism") {
-        preprocess_COSMOS_signaling_to_metabolism(
-            meta_network            = prep$meta_network,
-            tf_regulon              = prep$tf_regulon,
-            signaling_data          = prep$signaling,
-            metabolic_data          = prep$metabolic,
-            expressed_genes         = prep$expressed_genes,
-            maximum_network_depth   = max_depth,
-            remove_unexpressed_nodes = !is.null(prep$expressed_genes),
-            CARNIVAL_options        = copts
-        )
-    } else {
-        preprocess_COSMOS_metabolism_to_signaling(
-            meta_network            = prep$meta_network,
-            tf_regulon              = prep$tf_regulon,
-            signaling_data          = prep$signaling,
-            metabolic_data          = prep$metabolic,
-            expressed_genes         = prep$expressed_genes,
-            maximum_network_depth   = max_depth,
-            remove_unexpressed_nodes = !is.null(prep$expressed_genes),
-            CARNIVAL_options        = copts
-        )
-    }
+    # Expression-based pruning removes mechanisms through unexpressed genes. On
+    # by default; --no_prune_unexpressed disables it (useful when the input gene
+    # panel is sparse and would otherwise delete valid intermediate nodes).
+    do_prune <- isTRUE(opts$prune_unexpressed %||% TRUE) && !is.null(prep$expressed_genes)
+    expressed <- if (do_prune) prep$expressed_genes else NULL
+    cosmos_log("Preprocessing COSMOS (%s, max depth %d, expression pruning %s)...",
+               run_dir, max_depth, if (do_prune) "on" else "off")
+    preprocess_fn <- if (run_dir == "signaling_to_metabolism")
+        preprocess_COSMOS_signaling_to_metabolism else preprocess_COSMOS_metabolism_to_signaling
+    cosmos_data <- preprocess_fn(
+        meta_network             = prep$meta_network,
+        tf_regulon               = prep$tf_regulon,
+        signaling_data           = prep$signaling,
+        metabolic_data           = prep$metabolic,
+        expressed_genes          = expressed,
+        maximum_network_depth    = max_depth,
+        remove_unexpressed_nodes = do_prune,
+        CARNIVAL_options         = copts
+    )
 
     # Run the ILP and format the result. A degenerate solution (e.g. inputs
     # whose signs admit no consistent path) makes cosmosR's result processing

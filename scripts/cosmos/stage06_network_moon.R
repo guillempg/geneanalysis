@@ -28,7 +28,7 @@ cosmos_run_moon <- function(prep, footprint, mofa, opts) {
 
     upstream   <- prep$signaling
     downstream <- prep$metabolic
-    meta       <- prep$meta_network
+    meta       <- meta_network_cleanup(prep$meta_network)   # MOON wants the cleaned PKN
     if (is.null(downstream) || length(downstream) == 0) {
         cosmos_log("  [skip] MOON needs downstream (metabolic) measurements mapped to the network")
         return(list(edges = data.frame(), nodes = data.frame(), method = "MOON"))

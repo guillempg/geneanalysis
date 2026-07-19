@@ -36,27 +36,61 @@ data("meta_network", package = "cosmosR")
 
 net_nodes <- unique(c(meta_network$source, meta_network$target))
 
-# genes: DoRothEA high-confidence targets that also appear in the meta-network
 hc <- dorothea_hs[dorothea_hs$confidence %in% c("A", "B", "C"), ]
-genes <- intersect(unique(hc$target), net_nodes)
-genes <- head(genes[order(genes)], 300)            # 300 real, connectable symbols
+connectable_genes <- intersect(unique(hc$target), net_nodes)
 
-# metabolites: HMDB ids parsed out of the meta-network's Metab__ nodes
+# --- Engineered coherence so the small/logFC demo yields a NON-EMPTY --------
+# CARNIVAL network. Each TF below has a short path to its paired metabolite in
+# meta_network with edge-sign product +1 (found via find_carnival_path.R), so a
+# POSITIVE TF activity is consistent with a POSITIVE metabolite measurement.
+activating  <- list(TP53 = "HMDB0000082", SP1 = "HMDB0000005")
+demo_metabs <- unlist(activating, use.names = FALSE)
+
+# Compute the actual shortest-path nodes TF -> metabolite in the CLEANED network
+# and mark them "expressed", so CARNIVAL's remove_unexpressed_nodes pruning does
+# not delete the path's intermediate enzymes/complexes.
+suppressPackageStartupMessages(library(igraph))
+meta_clean <- meta_network_cleanup(meta_network)
+g_meta <- graph_from_data_frame(meta_clean[, c("source", "target", "interaction")], directed = TRUE)
+path_nodes <- character(0)
+for (tf in names(activating)) {
+    if (!(tf %in% V(g_meta)$name)) next
+    targets <- grep(paste0("^Metab__", activating[[tf]], "_"), V(g_meta)$name, value = TRUE)
+    d <- distances(g_meta, tf, targets, mode = "out")
+    targets <- targets[is.finite(d[1, ])]
+    if (!length(targets)) next
+    m <- targets[which.min(distances(g_meta, tf, targets, mode = "out")[1, ])]
+    vp <- shortest_paths(g_meta, tf, m, mode = "out")$vpath[[1]]
+    path_nodes <- c(path_nodes, names(vp))
+}
+path_gene_nodes <- setdiff(path_nodes, grep("^Metab__", path_nodes, value = TRUE))
+
+# gene panel = activating TFs' targets + the path intermediates + others
+tf_targets <- intersect(unique(hc$target[hc$tf %in% names(activating)]), net_nodes)
+genes <- unique(c(path_gene_nodes, head(sort(unique(c(tf_targets, connectable_genes))), 350)))
+
+# metabolite panel = demo metabolites + other connectable ones
 metab_nodes <- grep("^Metab__HMDB", net_nodes, value = TRUE)
-metabolites <- unique(sub("_[a-z]$", "", sub("^Metab__", "", metab_nodes)))
-metabolites <- head(metabolites[order(metabolites)], 10)
+all_metabs  <- unique(sub("_[a-z]$", "", sub("^Metab__", "", metab_nodes)))
+metabolites <- unique(c(demo_metabs, head(sort(all_metabs), 10)))
 
-# ---- Scenario A: small / logFC --------------------------------------------
-rna_small <- data.frame(
-    gene    = genes,
-    t_value = round(rnorm(length(genes), 0, 2), 3)
-)
+# ---- Scenario A: small / logFC (engineered coherent) ----------------------
+# Noise-free base, then push each activating TF's targets to t = +mor*3 so
+# decoupleR's weighted mean (mor*t) gives that TF a strong POSITIVE activity and
+# leaves other TFs near zero (so only the engineered TFs seed CARNIVAL).
+t_value <- setNames(rep(0, length(genes)), genes)
+for (tf in names(activating)) {
+    reg <- hc[hc$tf == tf & hc$target %in% genes, c("target", "mor")]
+    reg <- reg[!duplicated(reg$target), ]
+    t_value[reg$target] <- t_value[reg$target] + 3 * reg$mor
+}
+rna_small <- data.frame(gene = names(t_value), t_value = round(unname(t_value), 3))
 write.csv(rna_small, file.path(outdir, "rna_logfc_small.csv"), row.names = FALSE)
 
-metab_small <- data.frame(
-    metabolite = metabolites,
-    score      = round(rnorm(length(metabolites), 0, 1.5), 3)
-)
+# Only the demo metabolites are measured (POSITIVE, sign-consistent); the rest 0.
+mscore <- setNames(rep(0, length(metabolites)), metabolites)
+mscore[demo_metabs] <- 2
+metab_small <- data.frame(metabolite = names(mscore), score = unname(mscore))
 write.csv(metab_small, file.path(outdir, "metab_small.csv"), row.names = FALSE)
 
 # ---- Scenario B: matrix (20 samples, 2 groups) -----------------------------
