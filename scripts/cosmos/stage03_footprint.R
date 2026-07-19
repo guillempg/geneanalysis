@@ -57,7 +57,15 @@ cosmos_run_footprint <- function(footprint_input, used_mofa, omics, opts) {
     })
 
     # ---- TF activities (decoupleR weighted mean over DoRothEA) -------------
-    mat <- .cosmos_as_matrix(as.data.frame(footprint_input))
+    # footprint_input is either a MOFA weight matrix (features x factors, ids in
+    # rownames) or a logFC data.frame (first column = feature id).
+    mat <- if (is.matrix(footprint_input)) {
+        m <- footprint_input; storage.mode(m) <- "double"
+        if (is.null(colnames(m))) colnames(m) <- sprintf("factor%d", seq_len(ncol(m)))
+        m
+    } else {
+        .cosmos_as_matrix(as.data.frame(footprint_input))
+    }
     net <- .cosmos_dorothea_network()
     cosmos_log("TF footprint: %d features x %d condition(s) over %d regulon edges",
                nrow(mat), ncol(mat), nrow(net))
