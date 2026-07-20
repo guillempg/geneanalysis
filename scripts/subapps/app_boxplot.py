@@ -65,6 +65,72 @@ def compute_sample_means(file_path, dataset_name, gene):
     return sample_means, None
 
 
+def render_gene_datasets_plot(gene, selected_datasets, sheets_info):
+    """One single boxplot holding every dataset of a single gene.
+
+    Each dataset is one colour; its C and P conditions are drawn as an adjacent
+    pair in that same colour, distinct from every other dataset of this gene.
+    """
+    frames = []
+    for dataset_name in selected_datasets:
+        sample_means, _ = compute_sample_means(
+            sheets_info[dataset_name], dataset_name, gene
+        )
+        if sample_means is None:
+            continue
+        sample_means = sample_means.copy()
+        sample_means['Dataset'] = dataset_name
+        # 'Dataset' drives the colour (same for C and P of this dataset);
+        # 'XLab' is the unique per-box x position ("dataset · C" / "dataset · P").
+        sample_means['XLab'] = sample_means['Dataset'] + " · " + sample_means['Condition']
+        frames.append(sample_means)
+
+    if not frames:
+        st.warning(f"El gen **{gene}** no apareix a cap dataset seleccionat.")
+        return
+
+    combined = pd.concat(frames, ignore_index=True)
+
+    # X order: datasets in selection order, C before P within each dataset.
+    ds_order, x_order = [], []
+    for dataset_name in selected_datasets:
+        present = combined[combined['Dataset'] == dataset_name]
+        if present.empty:
+            continue
+        ds_order.append(dataset_name)
+        for cond in ["C", "P"]:
+            if (present['Condition'] == cond).any():
+                x_order.append(f"{dataset_name} · {cond}")
+
+    fig = px.box(
+        combined,
+        x='XLab',
+        y='Expression',
+        color='Dataset',
+        points='all',
+        category_orders={'XLab': x_order, 'Dataset': ds_order},
+        color_discrete_sequence=px.colors.qualitative.Dark24,
+        hover_data=['Sample', 'Dataset', 'Condition'],
+        labels={'Expression': 'Expression (Normalized Read Counts / Log2 abundances)',
+                'Dataset': 'Dataset'},
+        title="Every dataset (colour = dataset, C/P paired)",
+    )
+    fig.update_traces(jitter=0, pointpos=0, marker=dict(size=8, opacity=0.8), line=dict(width=1))
+    # Each x holds a single dataset, so overlay keeps every box full-width and centred.
+    fig.update_layout(boxmode='overlay', height=550)
+    # Show only C / P on the axis; the dataset is conveyed by colour + legend.
+    fig.update_xaxes(
+        tickmode='array',
+        tickvals=x_order,
+        ticktext=[xl.split(' · ')[-1] for xl in x_order],
+        title_text="Condition  (colour = dataset)",
+    )
+    if st.session_state.get("include_zero", True):
+        fig.update_yaxes(rangemode="tozero")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+
 def main():
     st.title("GEN Boxplots")
 
@@ -107,10 +173,22 @@ def main():
         value=False,
         key="unify_ymax",
     )
+    st.sidebar.toggle(
+        "Every dataset of a gene in the same plot",
+        value=False,
+        key="combine_datasets",
+    )
 
     # 5) Si no s'ha seleccionat com a mínim un gen i un dataset, no es fa res
     if not selected_genes or not selected_datasets:
         st.info("Selecciona com a mínim un gen i un dataset per veure els boxplots.")
+        return
+
+    # Mode combinat: un gràfic per gen, amb tots els seus datasets a dins.
+    if st.session_state.get("combine_datasets", False):
+        for gene in selected_genes:
+            st.markdown(f"## Gen: {gene}")
+            render_gene_datasets_plot(gene, selected_datasets, sheets_info)
         return
 
     unify_ymax = st.session_state.get("unify_ymax", False)
