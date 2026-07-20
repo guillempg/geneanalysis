@@ -39,6 +39,32 @@ def load_full_sheet(file_path, sheet_name):
         df['Gene'] = df['Gene'].astype(str)
     return df
 
+def compute_sample_means(file_path, dataset_name, gene):
+    """Per-sample mean expression for one gene in one dataset.
+
+    Returns (DataFrame, None) on success or (None, reason) where reason is one
+    of 'no_gene' | 'absent' | 'nonnumeric'. Shared by the max-Y pre-pass and the
+    render loop so both agree on the values that are actually plotted.
+    """
+    df_full = load_full_sheet(file_path, dataset_name)
+    if 'Gene' not in df_full.columns:
+        return None, "no_gene"
+
+    df_gene = df_full[df_full['Gene'] == gene].copy()
+    if df_gene.empty:
+        return None, "absent"
+
+    df_melted = df_gene.melt(id_vars='Gene', var_name='Sample', value_name='Expression')
+    df_melted['Condition'] = df_melted['Sample'].str.split('_').str[-1].str.upper()
+    df_melted['Expression'] = pd.to_numeric(df_melted['Expression'], errors='coerce')
+    df_melted = df_melted.dropna(subset=['Expression'])
+    if df_melted.empty:
+        return None, "nonnumeric"
+
+    sample_means = df_melted.groupby(['Sample', 'Condition'])['Expression'].mean().reset_index()
+    return sample_means, None
+
+
 def main():
     st.title("GEN Boxplots")
 
@@ -76,15 +102,43 @@ def main():
     )
 
     st.sidebar.toggle("Force Y-axis to include 0", value=True, key="include_zero")
+    st.sidebar.toggle(
+        "Every plot is set to highest Y value of all plots for that gene",
+        value=False,
+        key="unify_ymax",
+    )
 
     # 5) Si no s'ha seleccionat com a mínim un gen i un dataset, no es fa res
     if not selected_genes or not selected_datasets:
         st.info("Selecciona com a mínim un gen i un dataset per veure els boxplots.")
         return
 
+    unify_ymax = st.session_state.get("unify_ymax", False)
+
     # 6) Per cada gen seleccionat, es mostren els boxplots de cada dataset en files (màxim 4 per fila)
     for gene in selected_genes:
         st.markdown(f"## Gen: {gene}")
+
+        # Quan el toggle està actiu, tots els gràfics D'AQUEST GEN comparteixen
+        # el mateix rang Y, amb el màxim igual al valor Y més alt de tots els
+        # gràfics d'aquest gen.
+        shared_yrange = None
+        if unify_ymax:
+            gene_values = []
+            for dataset_name in selected_datasets:
+                sample_means, _ = compute_sample_means(
+                    sheets_info[dataset_name], dataset_name, gene
+                )
+                if sample_means is not None:
+                    gene_values.append(sample_means['Expression'])
+            if gene_values:
+                all_expr = pd.concat(gene_values)
+                gmax, gmin = float(all_expr.max()), float(all_expr.min())
+                span = (gmax - gmin) if gmax > gmin else (abs(gmax) or 1.0)
+                pad = span * 0.05
+                lo = 0 if st.session_state.get("include_zero", True) else gmin - pad
+                shared_yrange = [lo, gmax + pad]
+
         # Processem els datasets en grups de 4 per crear files
         for i in range(0, len(selected_datasets), 4):
             dataset_chunk = selected_datasets[i:i+4]
@@ -92,41 +146,17 @@ def main():
             for j, dataset_name in enumerate(dataset_chunk):
                 with cols[j]:
                     file_path = sheets_info[dataset_name]
-                    df_full = load_full_sheet(file_path, dataset_name)
-                    
-                    if 'Gene' not in df_full.columns:
+                    sample_means, reason = compute_sample_means(file_path, dataset_name, gene)
+
+                    if reason == "no_gene":
                         st.warning(f"El dataset **{dataset_name}** no té la columna 'Gene'.")
                         continue
-
-                    # Filtra pel gen seleccionat
-                    df_gene = df_full[df_full['Gene'] == gene].copy()
-                    if df_gene.empty:
+                    if reason == "absent":
                         st.warning(f"El gen **{gene}** no apareix a **{dataset_name}**.")
                         continue
-
-                    # Transformació a format llarg
-                    df_melted = df_gene.melt(
-                        id_vars='Gene',
-                        var_name='Sample',
-                        value_name='Expression'
-                    )
-
-                    # Creem 'Condition' a partir de 'Sample'
-                    df_melted['Condition'] = df_melted['Sample'].str.split('_').str[-1]
-
-                    # Convertim a majúscules (per evitar confusions p/P o c/C)
-                    df_melted['Condition'] = df_melted['Condition'].str.upper()
-
-                    # Assegurem que 'Expression' sigui numèrica
-                    df_melted['Expression'] = pd.to_numeric(df_melted['Expression'], errors='coerce')
-                    df_melted.dropna(subset=['Expression'], inplace=True)
-
-                    if df_melted.empty:
+                    if reason == "nonnumeric":
                         st.warning(f"El gen **{gene}** a **{dataset_name}** té valors no numèrics o tots NaN.")
                         continue
-
-                    # Calculem la mitjana d'expressió per mostra
-                    sample_means = df_melted.groupby(['Sample', 'Condition'])['Expression'].mean().reset_index()
 
                     # Creem el boxplot amb títol "Dataset - Gen" i amb l'ordre fix de 'Condition': C, P
                     fig = px.box(
@@ -148,8 +178,10 @@ def main():
                         line=dict(width=1)
                     )
 
-                    # Els gràfics estan centrats a Y=0 a menys que l'usuari indiqui el contrari
-                    if st.session_state.get("include_zero", True):
+                    # Rang Y compartit (màxim global) té prioritat; si no, centrat a 0.
+                    if shared_yrange is not None:
+                        fig.update_yaxes(range=shared_yrange)
+                    elif st.session_state.get("include_zero", True):
                         fig.update_yaxes(rangemode="tozero")
 
                     st.plotly_chart(fig, use_container_width=True)
