@@ -2,6 +2,55 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
+# Accessible / colour-vision-deficiency-safe palettes. The first colours of
+# each set are chosen to stay distinguishable under the common CVD types
+# (deuteranopia, protanopia, tritanopia). Users start from one of these and can
+# still fine-tune any individual colour with the pickers.
+COLOR_PALETTES = {
+    "Okabe–Ito (colour-blind safe)": [
+        "#E69F00", "#56B4E9", "#009E73", "#F0E442",
+        "#0072B2", "#D55E00", "#CC79A7", "#000000",
+    ],
+    "Paul Tol – bright (colour-blind safe)": [
+        "#4477AA", "#EE6677", "#228833", "#CCBB44",
+        "#66CCEE", "#AA3377", "#BBBBBB",
+    ],
+    "IBM (colour-blind safe)": [
+        "#648FFF", "#785EF0", "#DC267F", "#FE6100", "#FFB000",
+    ],
+    "Classic (blue / green)": [
+        "#bae1ff", "#daf7a6", "#ffb3ba", "#ffdfba",
+        "#baffc9", "#c9c9ff", "#ffffba", "#e0bbff",
+    ],
+}
+
+
+def build_color_pickers(selected_genes, selected_datasets, combined, palette):
+    """Render the per-gene colour pickers and return the chosen colours.
+
+    Returns a dict keyed by (gene, 'C'|'P') in normal mode, or (gene, dataset)
+    in combined mode. Pickers default to successive palette colours (so distinct
+    genes/datasets get distinct defaults) and can be overridden individually.
+    """
+    colors, idx = {}, 0
+    for gene in selected_genes:
+        with st.sidebar.expander(f"Colours — {gene}", expanded=False):
+            if combined:
+                for dataset_name in selected_datasets:
+                    default = palette[idx % len(palette)]
+                    idx += 1
+                    colors[(gene, dataset_name)] = st.color_picker(
+                        f"{dataset_name} (C & P)", value=default,
+                        key=f"col::{gene}::{dataset_name}")
+            else:
+                for cond in ("C", "P"):
+                    default = palette[idx % len(palette)]
+                    idx += 1
+                    colors[(gene, cond)] = st.color_picker(
+                        f"{cond}", value=default, key=f"col::{gene}::{cond}")
+    return colors
+
+
 @st.cache_data
 def load_sheets_info(file_paths):
     """
@@ -65,11 +114,12 @@ def compute_sample_means(file_path, dataset_name, gene):
     return sample_means, None
 
 
-def render_gene_datasets_plot(gene, selected_datasets, sheets_info):
+def render_gene_datasets_plot(gene, selected_datasets, sheets_info, dataset_colors):
     """One single boxplot holding every dataset of a single gene.
 
     Each dataset is one colour; its C and P conditions are drawn as an adjacent
     pair in that same colour, distinct from every other dataset of this gene.
+    `dataset_colors` maps dataset name -> hex colour (user-chosen).
     """
     frames = []
     for dataset_name in selected_datasets:
@@ -109,7 +159,7 @@ def render_gene_datasets_plot(gene, selected_datasets, sheets_info):
         color='Dataset',
         points='all',
         category_orders={'XLab': x_order, 'Dataset': ds_order},
-        color_discrete_sequence=px.colors.qualitative.Dark24,
+        color_discrete_map=dataset_colors,
         hover_data=['Sample', 'Dataset', 'Condition'],
         labels={'Expression': 'Expression (Normalized Read Counts / Log2 abundances)',
                 'Dataset': 'Dataset'},
@@ -179,16 +229,36 @@ def main():
         key="combine_datasets",
     )
 
+    # Paleta accessible (per defecte segura per a daltonisme); en canviar-la,
+    # es reinicien els selectors de color perquè agafin els nous valors.
+    palette_name = st.sidebar.selectbox(
+        "Accessible colour palette",
+        list(COLOR_PALETTES),
+        key="palette_name",
+        help="Colour-vision-deficiency-safe defaults. Fine-tune any colour with the pickers below.",
+    )
+    palette = COLOR_PALETTES[palette_name]
+    if st.session_state.get("_last_palette") != palette_name:
+        for k in [k for k in list(st.session_state.keys()) if k.startswith("col::")]:
+            del st.session_state[k]
+        st.session_state["_last_palette"] = palette_name
+
     # 5) Si no s'ha seleccionat com a mínim un gen i un dataset, no es fa res
     if not selected_genes or not selected_datasets:
         st.info("Selecciona com a mínim un gen i un dataset per veure els boxplots.")
         return
 
+    combined = st.session_state.get("combine_datasets", False)
+    # Selectors de color: en mode combinat, un color per dataset i gen; en mode
+    # normal, C i P per gen.
+    colors = build_color_pickers(selected_genes, selected_datasets, combined, palette)
+
     # Mode combinat: un gràfic per gen, amb tots els seus datasets a dins.
-    if st.session_state.get("combine_datasets", False):
+    if combined:
         for gene in selected_genes:
             st.markdown(f"## Gen: {gene}")
-            render_gene_datasets_plot(gene, selected_datasets, sheets_info)
+            gene_ds_colors = {ds: colors[(gene, ds)] for ds in selected_datasets}
+            render_gene_datasets_plot(gene, selected_datasets, sheets_info, gene_ds_colors)
         return
 
     unify_ymax = st.session_state.get("unify_ymax", False)
@@ -246,7 +316,7 @@ def main():
                         hover_data=['Sample'],
                         title=f"{dataset_name} : {gene}",
                         category_orders={"Condition": ["C", "P"]},
-                        color_discrete_map={"C": "#bae1ff", "P": "#daf7a6"},
+                        color_discrete_map={"C": colors[(gene, "C")], "P": colors[(gene, "P")]},
                         labels={'Expression': 'Log2 abundances' if dataset_name == "ProteiNs" else 'mRNA Expression <br> (Normalized Read Counts)'}
                     )
                     fig.update_traces(
