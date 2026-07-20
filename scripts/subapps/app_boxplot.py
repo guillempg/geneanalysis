@@ -8,12 +8,15 @@ DATA_DIR = "data"
 
 
 def list_data_files(directory=DATA_DIR):
-    """Basenames of every file in the data folder (any format), sorted."""
+    """Basenames of the .xlsx files in the data folder, sorted.
+
+    Only Excel .xlsx files are usable as input; CSV and every other format are
+    excluded."""
     if not os.path.isdir(directory):
         return []
     return sorted(
         f for f in os.listdir(directory)
-        if os.path.isfile(os.path.join(directory, f))
+        if os.path.isfile(os.path.join(directory, f)) and f.lower().endswith(".xlsx")
     )
 
 # Accessible / colour-vision-deficiency-safe palettes. The first colours of
@@ -201,16 +204,20 @@ def main():
     # 0) Selector de fitxers (a dalt de tot de la barra lateral, sota el radio de pàgines)
     available_files = list_data_files()
     if not available_files:
-        st.warning(f"No s'ha trobat cap fitxer a la carpeta `{DATA_DIR}/`.")
+        st.warning(f"No s'ha trobat cap fitxer .xlsx a la carpeta `{DATA_DIR}/`.")
         return
-    defaults = [f for f in ("data_normalized_counts.xlsx", "data_norm_counts_orgs.xlsx")
-                if f in available_files]
-    selected_files = st.sidebar.multiselect(
-        "Fitxers de dades",
-        available_files,
-        default=defaults,
-        help="Tria un o més fitxers de la carpeta data/. Es recomana fitxers .xlsx (Excel).",
+    defaults = {"data_normalized_counts.xlsx", "data_norm_counts_orgs.xlsx"}
+    st.sidebar.markdown("**Fitxers de dades**")
+    st.sidebar.caption(
+        "Marca un o més fitxers .xlsx de data/ (només s'admet Excel .xlsx). "
+        "L'ordre de selecció no és rellevant."
     )
+    # Checkbox per fitxer: el nom complet sempre es llegeix (no es trunca) i la
+    # selecció es deriva d'un ordre alfabètic fix, així l'ordre de clic no importa.
+    selected_files = [
+        f for f in available_files
+        if st.sidebar.checkbox(f, value=(f in defaults), key=f"file::{f}")
+    ]
     if not selected_files:
         st.info("Selecciona com a mínim un fitxer de dades per continuar.")
         return

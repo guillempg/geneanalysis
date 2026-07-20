@@ -8,12 +8,15 @@ DATA_DIR = "data"
 
 
 def list_data_files(directory=DATA_DIR):
-    """Basenames of every file in the data folder (any format), sorted."""
+    """Basenames of the .xlsx files in the data folder, sorted.
+
+    Only Excel .xlsx files are usable as input; CSV and every other format are
+    excluded."""
     if not os.path.isdir(directory):
         return []
     return sorted(
         f for f in os.listdir(directory)
-        if os.path.isfile(os.path.join(directory, f))
+        if os.path.isfile(os.path.join(directory, f)) and f.lower().endswith(".xlsx")
     )
 
 st.markdown("""
@@ -71,15 +74,17 @@ def main():
     # 0) Selector de fitxer (a dalt de tot de la barra lateral, sota el radio de pàgines)
     available_files = list_data_files()
     if not available_files:
-        st.warning(f"No s'ha trobat cap fitxer a la carpeta `{DATA_DIR}/`.")
+        st.warning(f"No s'ha trobat cap fitxer .xlsx a la carpeta `{DATA_DIR}/`.")
         return
     default_name = "Gene_data_20250312.xlsx"
     default_index = available_files.index(default_name) if default_name in available_files else 0
-    selected_file = st.sidebar.selectbox(
+    st.sidebar.markdown("**Fitxer de dades**")
+    st.sidebar.caption("Tria un fitxer .xlsx de data/ (només s'admet Excel .xlsx).")
+    selected_file = st.sidebar.radio(
         "Fitxer de dades",
         available_files,
         index=default_index,
-        help="Tria un fitxer de la carpeta data/. Es recomana un fitxer .xlsx (Excel).",
+        label_visibility="collapsed",
     )
 
     # 1) Carregar el DataFrame unificat (cachejat)
