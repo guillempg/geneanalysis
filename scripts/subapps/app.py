@@ -1,6 +1,23 @@
+import os
+
 import pandas as pd
 import streamlit as st
 from styling import highlight_all_datasets, highlight_matrix  # Importem la funció d'estil
+
+DATA_DIR = "data"
+
+
+def list_data_files(directory=DATA_DIR):
+    """Basenames of the .xlsx files in the data folder, sorted.
+
+    Only Excel .xlsx files are usable as input; CSV and every other format are
+    excluded."""
+    if not os.path.isdir(directory):
+        return []
+    return sorted(
+        f for f in os.listdir(directory)
+        if os.path.isfile(os.path.join(directory, f)) and f.lower().endswith(".xlsx")
+    )
 
 st.markdown("""
     <style>
@@ -53,9 +70,25 @@ def main():
     undesired_substrings = ["id", "symbol"]
     
     st.title("GEN Explorer")
-    
+
+    # 0) Selector de fitxer (a dalt de tot de la barra lateral, sota el radio de pàgines)
+    available_files = list_data_files()
+    if not available_files:
+        st.warning(f"No s'ha trobat cap fitxer .xlsx a la carpeta `{DATA_DIR}/`.")
+        return
+    default_name = "Gene_data_20250312.xlsx"
+    default_index = available_files.index(default_name) if default_name in available_files else 0
+    st.sidebar.markdown("**Fitxer de dades**")
+    st.sidebar.caption("Tria un fitxer .xlsx de data/ (només s'admet Excel .xlsx).")
+    selected_file = st.sidebar.radio(
+        "Fitxer de dades",
+        available_files,
+        index=default_index,
+        label_visibility="collapsed",
+    )
+
     # 1) Carregar el DataFrame unificat (cachejat)
-    file_path = "data/Gene_data_20250312.xlsx"
+    file_path = os.path.join(DATA_DIR, selected_file)
     df_merged = load_and_merge_data(file_path)
     
     # Verifiquem que existeix la columna 'Gene'
