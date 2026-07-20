@@ -1,6 +1,20 @@
+import os
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+
+DATA_DIR = "data"
+
+
+def list_data_files(directory=DATA_DIR):
+    """Basenames of every file in the data folder (any format), sorted."""
+    if not os.path.isdir(directory):
+        return []
+    return sorted(
+        f for f in os.listdir(directory)
+        if os.path.isfile(os.path.join(directory, f))
+    )
 
 # Accessible / colour-vision-deficiency-safe palettes. The first colours of
 # each set are chosen to stay distinguishable under the common CVD types
@@ -184,11 +198,25 @@ def render_gene_datasets_plot(gene, selected_datasets, sheets_info, dataset_colo
 def main():
     st.title("GEN Boxplots")
 
-    # 1) Rutes dels fitxers Excel
-    file_paths = [
-        "data/data_normalized_counts.xlsx",
-        "data/data_norm_counts_orgs.xlsx"
-    ]
+    # 0) Selector de fitxers (a dalt de tot de la barra lateral, sota el radio de pàgines)
+    available_files = list_data_files()
+    if not available_files:
+        st.warning(f"No s'ha trobat cap fitxer a la carpeta `{DATA_DIR}/`.")
+        return
+    defaults = [f for f in ("data_normalized_counts.xlsx", "data_norm_counts_orgs.xlsx")
+                if f in available_files]
+    selected_files = st.sidebar.multiselect(
+        "Fitxers de dades",
+        available_files,
+        default=defaults,
+        help="Tria un o més fitxers de la carpeta data/. Es recomana fitxers .xlsx (Excel).",
+    )
+    if not selected_files:
+        st.info("Selecciona com a mínim un fitxer de dades per continuar.")
+        return
+
+    # 1) Rutes dels fitxers Excel seleccionats
+    file_paths = [os.path.join(DATA_DIR, f) for f in selected_files]
 
     # 2) Carrega la informació mínima (només la columna 'Gene')
     tots_gens, sheets_info = load_sheets_info(file_paths)
